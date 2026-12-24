@@ -90,7 +90,9 @@ visually reviewed under comparable conditions.
   a pre-existing isolated-finger forearm activation problem (averaging all
   digits masked one strongly active finger). Fixed the calculation to combine
   ensemble load and peak compartment activation; all 17 collision/kinematics
-  tests passed on rerun. This is not a fresh complete post-fix suite.
+  tests passed on rerun. The final complete post-fix cloud regression
+  completed on 2026-12-25: **151/151 passed**, zero failures or skips
+  (179.52 seconds).
 - Latest six targeted cloth tests passed. The latest actual shared world
   had 323 cotton / 202 denim vertices and took approximately 3.0 seconds
   per CPU step while the cloud renderer was active. Do not treat this as
@@ -103,7 +105,7 @@ visually reviewed under comparable conditions.
   timeouts. Final extreme-pose contact, face picking, 60 FPS, rear view,
   alternate lighting, and hand/foot closeups are **not accepted** yet.
 
-### What remains to verify before merge
+### Remaining visual and hardware acceptance checks
 
 1. Capture the final side/rear and isolated hand/foot views and compare
    exact same angles, including the new neck transition and fitted nails.
@@ -114,8 +116,8 @@ visually reviewed under comparable conditions.
    garment contact through walking, waving and cloth dragging. The cloud
    renderer used SwiftShader and repeatedly timed out, so it cannot certify
    hardware performance or those interactions.
-4. Repeat the complete test suite on the final revision and review any
-   remaining visible issues from soft tissue, lighting, or garment motion.
+4. Review remaining visible issues from soft tissue, lighting, and garment
+   motion; the final automated regression suite has passed.
 
 No third-party reference photographs are committed; only actual application
 screenshots appear in this audit.
