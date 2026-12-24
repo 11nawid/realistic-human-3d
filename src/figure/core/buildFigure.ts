@@ -326,7 +326,8 @@ export function buildFigure(
     }
   }
 
-  function applyPose(pose: CharacterPose, groundLock = true): void {
+  function applyPose(pose: CharacterPose, groundLock = true, activeMotion = false): void {
+    root.userData.poseRevision=(root.userData.poseRevision??0)+1;
     const breathMicro = Math.sin(softTissue.breathPhase) * 0.008;
     const hips = bones.hips;
     hips.position.set(
@@ -399,8 +400,8 @@ export function buildFigure(
       }
     }
     shadowDisc.position.set(pose.pelvisX * 0.65, -root.position.y + 0.001, pose.pelvisZ * 0.65);
-    shellPhysics.update(currentShowClothes&&currentOutfit==='magenta_kurti');
-    referenceHem.resolveLayers();
+    shellPhysics.update(currentShowClothes&&currentOutfit==='magenta_kurti',activeMotion);
+    referenceHem.resolveLayers(activeMotion);
   }
 
   function updatePhysics(
@@ -555,7 +556,7 @@ export function buildFigure(
     localDelta: THREE.Vector3,
     radius = 0.095
   ): void {
-    if(mesh===drape.mesh){drape.pull(localPoint,localDelta,radius);return;}if(mesh===referenceHem.mesh){referenceHem.pull(localPoint,localDelta,radius);return;}
+    if(mesh===drape.mesh){drape.pull(localPoint,localDelta,radius);return;}if(mesh===referenceHem.mesh){referenceHem.pull(localPoint,localDelta,radius);shellPhysics.pull(mesh,localPoint,localDelta,radius);return;}if(shellPhysics.owns(mesh)){shellPhysics.pull(mesh,localPoint,localDelta,radius);return;}
     const entry = clothEntries.find((c) => c.mesh === mesh);
     if (!entry) return;
     pullClothVertices(entry, localPoint, localDelta, radius);
@@ -575,7 +576,7 @@ export function buildFigure(
   }
 
   function triggerClothGust(fx = 2.6, fy = -0.32, fz = 1.9): void {
-    drape.gust(fx,fy,fz);referenceHem.gust(fx,fy,fz);
+    drape.gust(fx,fy,fz);referenceHem.gust(fx,fy,fz);shellPhysics.gust(fx,fy,fz);
   }
 
   root.updateMatrixWorld(true);

@@ -574,6 +574,20 @@ export function createReferenceOutfitMaterials(){
  };
  kurti.customProgramCacheKey=()=> 'cotton-rest-space-v1';
  const denim=createDenimMaterial('#34516d','#5d7a96','#22394e',702);
+ // Calculate the repeating cylindrical denim coordinates per fragment,
+ // avoiding the atan2 discontinuity becoming a stretched UV triangle at
+ // the inseam. Coordinates are frozen in the tailored bind fabric.
+ denim.mat.bumpScale=.00045;
+ denim.mat.onBeforeCompile=shader=>{
+   shader.vertexShader=shader.vertexShader.replace('#include <common>','#include <common>\nattribute vec3 fabricRestPosition; attribute vec2 fabricCenter; varying vec3 vDenimP; varying vec2 vDenimC;').replace('#include <begin_vertex>','#include <begin_vertex>\nvDenimP=fabricRestPosition;vDenimC=fabricCenter;');
+   shader.fragmentShader=shader.fragmentShader.replace('#include <common>','#include <common>\nvarying vec3 vDenimP; varying vec2 vDenimC;').replace('#include <map_fragment>',`
+    #ifdef USE_MAP
+    vec2 q=vec2(atan(vDenimP.x-vDenimC.x,vDenimP.z-vDenimC.y)/6.2831853+.5,(vDenimP.y-.028)/.96);
+    diffuseColor*=texture2D(map,q);
+    #endif
+   `);
+ };
+ denim.mat.customProgramCacheKey=()=> 'connected-denim-rest-v1';
  const seam=new THREE.MeshStandardMaterial({color:'#8f857c',roughness:.72,metalness:.05});
  return {kurti,denim:denim.mat,seam,dispose(){[kurti,denim.mat,seam].forEach(m=>m.dispose());[map,bump,...denim.textures].forEach(t=>t.dispose());}};
 }

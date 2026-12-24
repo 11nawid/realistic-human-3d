@@ -42,7 +42,12 @@ export interface MuscleActivations {
 export function computeMuscleActivations(pose: CharacterPose, breathPhase: number): MuscleActivations {
   const fingerMean = (side: HandSide) => {
     const f = side === 'left' ? pose.leftArm.hand.fingers : pose.rightArm.hand.fingers;
-    return (f.thumb + f.index + f.middle + f.ring + f.pinky) / 5;
+    const mean=(f.thumb + f.index + f.middle + f.ring + f.pinky) / 5;
+    // Individual extrinsic flexor compartments contract when even one finger
+    // flexes. A pure mean incorrectly suppresses an isolated index grip;
+    // combine the ensemble load with its strongest active compartment.
+    const peak=Math.max(f.thumb,f.index,f.middle,f.ring,f.pinky);
+    return .75*mean+.25*peak;
   };
   return {
     breath: Math.sin(breathPhase),

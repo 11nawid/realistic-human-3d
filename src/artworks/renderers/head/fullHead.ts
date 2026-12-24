@@ -69,11 +69,31 @@ function createProgram(gl: WebGLRenderingContext,webgl2=false) {
   return null;
 }
 
-export function createGpuHead(capture: HTMLCanvasElement, shared?:LivePortraitRig, external?:{gl:WebGL2RenderingContext;canvas:HTMLCanvasElement}) {
+/** Compile the identical native portrait shader without synchronously waiting
+ * for each shader's compile/link status when the GPU exposes parallel compile.
+ * Only body-mode initialization uses this; the head editor keeps its own pipeline.
+ */
+export async function prepareExternalHeadProgram(gl:WebGL2RenderingContext):Promise<WebGLProgram|null>{
+ const ext=gl.getExtension('KHR_parallel_shader_compile');
+ if(!ext)return createProgram(gl as unknown as WebGLRenderingContext,true);
+ const program=gl.createProgram();if(!program)return null;
+ for(const [type,source] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]] as const){
+   const shader=gl.createShader(type);if(!shader){gl.deleteProgram(program);return null;}
+   gl.shaderSource(shader,nativeShaderSource(source,type===gl.FRAGMENT_SHADER,true));gl.compileShader(shader);gl.attachShader(program,shader);gl.deleteShader(shader);
+ }
+ gl.linkProgram(program);
+ while(!gl.getProgramParameter(program,ext.COMPLETION_STATUS_KHR)){
+   if(gl.isContextLost()){gl.deleteProgram(program);return null;}
+   await new Promise<void>(resolve=>setTimeout(resolve,16));
+ }
+ if(!gl.getProgramParameter(program,gl.LINK_STATUS)){console.error(gl.getProgramInfoLog(program));gl.deleteProgram(program);return null;}
+ return program;
+}
+export function createGpuHead(capture: HTMLCanvasElement, shared?:LivePortraitRig, external?:{gl:WebGL2RenderingContext;canvas:HTMLCanvasElement;program?:WebGLProgram}) {
   const layer = external?.canvas??document.createElement('canvas');
   const gl = (external?.gl as unknown as WebGLRenderingContext|undefined)??layer.getContext('webgl', { alpha: true, depth: true, antialias: true, premultipliedAlpha: true });
   if (!gl || (!external&&!gl.getExtension('OES_element_index_uint'))) return null;
-  const program = createProgram(gl,!!external);
+  const program = external?.program??createProgram(gl,!!external);
   const vertexBuffer = gl.createBuffer(),
     indexBuffer = gl.createBuffer(),
     plate = gl.createTexture();
@@ -262,7 +282,7 @@ export function createGpuHead(capture: HTMLCanvasElement, shared?:LivePortraitRi
       };
       const showHair = scalpHair && colorHeadMode(frame.lightingMode);
       const viewStamp=[frame.yawCos,frame.yawSin,frame.pitchCos,frame.pitchSin].map(v=>Math.round(v*400)).join(':')+':'+frame.lightingMode;
-      const shadowDue=shadowDirty||viewStamp!==lastShadowView||frame.contact[3]>.001||time-lastShadowAt>.09;
+      const shadowDue=shadowDirty||(external?(time-lastShadowAt>(frame.details?.35:1.5)):(viewStamp!==lastShadowView||frame.contact[3]>.001||time-lastShadowAt>.09));
       if(shadowDue){
       lastShadowAt=time;lastShadowView=viewStamp;shadowDirty=false;
       gpu.activeTexture(gpu.TEXTURE1);

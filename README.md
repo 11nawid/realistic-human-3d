@@ -57,3 +57,7 @@ This is not a scanned human or a finished production character. Lighting, propor
 ## Credits
 
 The body uses adapted CC0 anatomical assets from [MakeHuman](https://github.com/makehumancommunity/makehuman). Cloth simulation uses [NeDO](https://github.com/zhojyu/nedo) and [NeDO-Web-Sim](https://github.com/scottstts/NeDO-Web-Sim). See [the body implementation notes](src/figure/human/README.md) for details and source attribution. Third-party assets and libraries retain their respective licenses.
+
+## Realism engineering audit
+
+See [the comparison and verification record](docs/audit/REALISM-AUDIT.md) for the current visual evidence, root causes, tests and remaining limitations.

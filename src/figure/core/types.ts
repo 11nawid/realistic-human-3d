@@ -173,7 +173,7 @@ export interface FigureRig {
   setGravityScale: (scale: number) => void;
   triggerClothGust: (fx?: number, fy?: number, fz?: number) => void;
   setBodyPartView: (part: BodyPartView, showClothes: boolean) => void;
-  applyPose: (pose: CharacterPose, groundLock?: boolean) => void;
+  applyPose: (pose: CharacterPose, groundLock?: boolean, activeMotion?: boolean) => void;
   updatePhysics: (dt: number, timeSec: number, pose: CharacterPose, speed: number) => void;
   pullCloth: (
     mesh: THREE.SkinnedMesh,

@@ -1,3 +1,4 @@
+import {buildReferenceJeans} from '../../human/referenceJeans';
 import {buildReferenceKurtiUpper} from '../../human/referenceKurti';
 import * as THREE from 'three';
 import { appendWeldedRingCap } from '../../core/caps';
@@ -989,6 +990,6 @@ export function buildExtraOutfits(ctx: BuildContext): ExtraOutfitsBundle {
 export function buildReferenceOutfit(ctx:BuildContext){
  const mats=createReferenceOutfitMaterials(),start=ctx.meshes.length;
  const upper=buildReferenceKurtiUpper(ctx,mats.kurti);
- buildBaggyJeans(ctx,mats.denim,mats.seam,'magenta_kurti','ReferenceWideLeg',.055);
+ buildReferenceJeans(ctx,mats.denim,mats.seam);
  return {meshes:ctx.meshes.slice(start),kurtiMaterial:mats.kurti,sampleWaist:upper.sampleWaist,upperMesh:upper.mesh,dispose:mats.dispose};
 }

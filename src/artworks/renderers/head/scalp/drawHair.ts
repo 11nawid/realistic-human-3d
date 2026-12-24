@@ -1,6 +1,6 @@
 import { nativeShaderSource } from '../gpuDialect';
 import { GUIDE_COUNT, GUIDE_LINKS, FULL_FIBERS } from './groom';
-import { CROP_SAMPLES, CROP_STRIDE } from './crop';
+import { CROP_FIBERS, CROP_SAMPLES, CROP_STRIDE } from './crop';
 import {createReferenceGroom} from './referenceGroom';
 import { createCropPhysics } from './cropPhysics';
 import { createContactLayer } from './contactLayer';
@@ -154,6 +154,7 @@ export function createScalpHair(gl:WebGLRenderingContext,sharedGroom?:(count?:nu
  if(!gl.getProgramParameter(program,gl.LINK_STATUS)){
    console.error(gl.getProgramInfoLog(program));gl.deleteProgram(program);gl.deleteBuffer(vertices);gl.deleteBuffer(elements);return null;
  }
+ const bodyFibers=4200;
  let elementCount=0,shadowCount=0,built=false,lastTime=-1, offsets:Float32Array;
  let surface:ScalpSurface | undefined;
  let physics:ReturnType<typeof createCropPhysics>;
@@ -164,7 +165,7 @@ export function createScalpHair(gl:WebGLRenderingContext,sharedGroom?:(count?:nu
  let high: { vertices:WebGLBuffer; elements:WebGLBuffer; count:number; contacts:ReturnType<typeof createContactLayer>; depthOrder:ReturnType<typeof makeHairDepthOrder> } | undefined;
  function buildFull(){
    const verts=gl.createBuffer(), idx=gl.createBuffer(); if(!verts||!idx)return;
-   const {data,indices,loose}=sharedGroom?.(FULL_FIBERS)??createReferenceGroom(surface,FULL_FIBERS);
+   const {data,indices,loose}=sharedGroom?.(webgl2?CROP_FIBERS:FULL_FIBERS)??createReferenceGroom(surface,webgl2?CROP_FIBERS:FULL_FIBERS);
    gl.bindBuffer(gl.ARRAY_BUFFER,verts);gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,idx);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.DYNAMIC_DRAW);
    high={vertices:verts,elements:idx,count:indices.length,contacts:createContactLayer(gl,data,loose),depthOrder:makeHairDepthOrder(data)};
@@ -174,8 +175,8 @@ export function createScalpHair(gl:WebGLRenderingContext,sharedGroom?:(count?:nu
  const contactAttr=gl.getAttribLocation(program,'contactShift');
  function build(){
    physics=createCropPhysics(surface);lastTime=-1;
-   const {data,indices,loose}=sharedGroom?.()??createReferenceGroom(surface);
-   contacts?.dispose();contacts=createContactLayer(gl,data,loose);depthOrder=makeHairDepthOrder(data);
+   const {data,indices,loose}=sharedGroom?.(webgl2?bodyFibers:CROP_FIBERS)??createReferenceGroom(surface,webgl2?bodyFibers:CROP_FIBERS);
+   contacts?.dispose();contacts=webgl2?undefined:createContactLayer(gl,data,loose);depthOrder=makeHairDepthOrder(data);
    gl.bindBuffer(gl.ARRAY_BUFFER,vertices);gl.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,elements);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.DYNAMIC_DRAW);
    const perFiber=(CROP_SAMPLES-1)*6, lite=new Uint32Array(Math.ceil(indices.length/(perFiber*9))*perFiber);
@@ -219,18 +220,19 @@ export function createScalpHair(gl:WebGLRenderingContext,sharedGroom?:(count?:nu
    if(!shadow){
      // Release the large 100k buffers when the user returns to preview.
      // Keep them during short camera movements to avoid reallocation churn.
-     if(fullDensity)highUnusedSince=-1;
+     if(fullDensity||webgl2)highUnusedSince=-1;
      else if(high && highUnusedSince<0)highUnusedSince=time;
      if(high && highUnusedSince>=0 && time-highUnusedSince>2){
        high.contacts.dispose();gl.deleteBuffer(high.vertices);gl.deleteBuffer(high.elements);
        high=undefined;highUnusedSince=-1;
      }
    }
-   if(fullDensity&&!shadow&&settled&&!high)buildFull();
-   const selected=fullDensity&&!shadow&&settled?high:undefined;
+   const closeBody=webgl2&&sy*ph*.5>36;
+   if((fullDensity||closeBody)&&!shadow&&settled&&!high)buildFull();
+   const selected=(fullDensity||closeBody)&&!shadow&&settled?high:undefined;
    // Match optical coverage as the renderer switches between 29k
    // interactive representatives and 100k individual live strands.
-   gl.uniform1f(uniforms.coverageGain,selected?1:interactiveFiberCoverage);
+   gl.uniform1f(uniforms.coverageGain,webgl2?(selected?interactiveFiberCoverage:interactiveFiberCoverage*CROP_FIBERS/bodyFibers):selected?1:interactiveFiberCoverage);
    gl.bindBuffer(gl.ARRAY_BUFFER,selected?.vertices??vertices);
    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,shadow?shadowElements:selected?.elements??elements);
    if(!shadow){
@@ -238,7 +240,8 @@ export function createScalpHair(gl:WebGLRenderingContext,sharedGroom?:(count?:nu
      if(sorted)gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER,0,sorted);
    }
    for(let j=0;j<attrs.length;j++){const a=attrs[j];gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,[3,3,4,2,3][j],gl.FLOAT,false,CROP_STRIDE*4,[0,12,24,40,48][j]);}
-   (selected?.contacts??contacts)?.bind(contactAttr,time,offsets,!shadow);
+   const layer=selected?.contacts??contacts;
+   if(layer)layer.bind(contactAttr,time,offsets,!shadow);else{gl.disableVertexAttribArray(contactAttr);gl.vertexAttrib3f(contactAttr,0,0,0);}
    gl.disable(gl.CULL_FACE);
    const n=shadow?shadowCount:selected?.count??elementCount;
    gl.depthMask(true);

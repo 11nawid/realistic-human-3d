@@ -14,6 +14,7 @@ export function attachAnatomicNails(ctx:BuildContext,materials:FigureMaterials){
  const probe=new THREE.Mesh(skin,probeMat),ray=new THREE.Raycaster();
  const pos=new THREE.Vector3(),origin=new THREE.Vector3();
  const attached:THREE.Mesh[]=[];
+ const material=materials.nail.clone();material.side=THREE.DoubleSide;material.color.set('#e5bab0');material.roughness=.64;
  const create=(name:string,bone:THREE.Bone,center:THREE.Vector3,axis:THREE.Vector3,dorsal:THREE.Vector3,length:number,width:number)=>{
    const across=axis.clone().cross(dorsal).normalize();dorsal=across.clone().cross(axis).normalize();
    const vertices:number[]=[],uv:number[]=[],indices:number[]=[],hits:boolean[]=[];
@@ -31,7 +32,6 @@ export function attachAnatomicNails(ctx:BuildContext,materials:FigureMaterials){
    }
    const valid=indices.filter((_,i)=>{const k=i-i%3;return hits[indices[k]]&&hits[indices[k+1]]&&hits[indices[k+2]];});if(!valid.length)return;
    const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geo.setIndex(valid);geo.computeVertexNormals();
-   const material=materials.nail.clone();material.side=THREE.DoubleSide;material.color.set('#e5bab0');material.roughness=.64;
    const mesh=new THREE.Mesh(geo,material);mesh.name=name;bone.add(mesh);attached.push(mesh);
  };
  ctx.root.updateMatrixWorld(true);
@@ -45,11 +45,21 @@ export function attachAnatomicNails(ctx:BuildContext,materials:FigureMaterials){
      create(side+'Fingernail_'+finger,bone,a.clone().lerp(b,.68),axis,dorsal,Math.min(.015,a.distanceTo(b)*.63),finger==='thumb'?.011:finger==='pinky'?.007:.009);
    }
    const bone=ctx.bones[side+'Toes'];
-   if(bone)for(let t=0;t<5;t++){
-     const x=sign*(.060+t*.0165),z=.156-t*.008;
-     create(side+'Toenail_'+t,bone,new THREE.Vector3(x,.019,z),new THREE.Vector3(0,0,1),new THREE.Vector3(0,1,0),t===0?.014:.008,t===0?.014:.008);
+   if(bone){
+     // Distal lobes are read from the actual source feet. The old guessed
+     // equally spaced coordinates were 8–15 mm too medial and too far
+     // behind the tips, putting nail plates on neighboring skin.
+     const bands=[.052,.082,.1005,.1155,.1295,.145],lengths=[.014,.011,.010,.009,.007];
+     const feet=[...new Set(source.parts.feet)].map(i=>new THREE.Vector3(...source.positions.slice(i*3,i*3+3) as [number,number,number])).filter(v=>Math.sign(v.x)===sign&&v.z>.10);
+     for(let t=0;t<5;t++){
+       const samples=feet.filter(v=>Math.abs(v.x)>=bands[t]&&Math.abs(v.x)<bands[t+1]);if(!samples.length)continue;
+       const tip=Math.max(...samples.map(v=>v.z)),distal=samples.filter(v=>v.z>tip-.010);
+       const x=distal.reduce((sum,v)=>sum+v.x,0)/distal.length,z=tip-lengths[t]*.64;
+       const y=Math.max(...distal.map(v=>v.y))*.8;
+       create(side+'Toenail_'+t,bone,new THREE.Vector3(x,y,z),new THREE.Vector3(0,0,1),new THREE.Vector3(0,1,0),lengths[t],(bands[t+1]-bands[t])*.56);
+     }
    }
  }
  probeMat.dispose();skin.dispose();
- return {setView(part:string){for(const mesh of attached){const toe=mesh.name.includes('Toenail');mesh.visible=part==='full'||(toe?(part==='feet'||part==='legs'):(part==='hands'||part==='arms'));}},dispose(){for(const mesh of attached){mesh.geometry.dispose();(mesh.material as THREE.Material).dispose();mesh.removeFromParent();}}};
+ return {setView(part:string){for(const mesh of attached){const toe=mesh.name.includes('Toenail');mesh.visible=part==='full'||(toe?(part==='feet'||part==='legs'):(part==='hands'||part==='arms'));}},dispose(){for(const mesh of attached){mesh.geometry.dispose();mesh.removeFromParent();}material.dispose();}};
 }

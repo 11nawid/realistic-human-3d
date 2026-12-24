@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { livePortrait } from '../../artworks/renderers/head/livePortrait';
-import { headStrides as S, headPivot } from '../../artworks/renderers/head/geometry';
+import { headStrides as S, headPivot, faceCoordinates, faceCoverage } from '../../artworks/renderers/head/geometry';
 import { sewBust } from '../../artworks/renderers/head/sewBust';
 import { paintIrises, type RenderMesh } from '../../artworks/renderers/head/features';
-import { createGpuHead } from '../../artworks/renderers/head/fullHead';
-import type { HeadFrame } from '../../artworks/renderers/head/softwareHead';
+import { createGpuHead, prepareExternalHeadProgram } from '../../artworks/renderers/head/fullHead';
+import {cardX,cardY,cardScale,type HeadFrame} from '../../artworks/renderers/head/softwareHead';
+import type {PointerState} from '../../artworks/types';
 import { evaluateTorsoPoint } from '../torso/profile';
 import { ANATOMY } from './dimensions';
 import type { FigureMaterials } from './materials';
@@ -95,10 +96,19 @@ export function attachIntegratedHead(figure:FigureRig,_materials:FigureMaterials
     vertices.set([px,py,pz,bodyNorm.getX(i),-bodyNorm.getY(i),bodyNorm.getZ(i),front,1.5,.28+.10*front,0,
       px,py,0,0,0,.035+.052*front],k);
  }
+ // The original bust and anatomical body share the shader but formerly
+ // used unrelated UV/material channels at the cervical seam. Interpolate
+ // the bridge attributes to exactly the original portrait ring values.
+ for(let r=0;r<bodyBridge.length;r++)for(let c=0;c<bodyRim.length;c++){
+   const i=bodyBridge[r][c],k=(bodyOffset+i)*S,target=(CUT_ROW*bust.columns+c)*S,t=smooth((r+1)/bodyBridge.length);
+   for(const a of [6,8,10,11,15])vertices[k+a]=mix(vertices[k+a],bust.vertices[target+a],t);
+ }
  const worldHead=new THREE.Matrix4(),headInverse=new THREE.Matrix4();
  const nativeLocal=new THREE.Matrix4().compose(new THREE.Vector3(0,CENTER-NECK_Y,HEAD_Z-NECK_Z),new THREE.Quaternion(),new THREE.Vector3(UNIT,-UNIT,UNIT));
  const rootRow=Math.round(bust.rows*.31),neckChains:number[][]=[];
  for(let c=0;c<bodyRim.length;c++){const ids:number[]=[];for(let r=rootRow;r<=CUT_ROW;r++)ids.push(headCount+r*bust.columns+c);for(let r=bodyBridge.length-2;r>=0;r--)ids.push(bodyOffset+bodyBridge[r][c]);neckChains.push(ids);}
+ const neckScratch=new Float32Array(Math.max(...neckChains.map(a=>a.length))*3);
+ const neckNormalBuffer=new Float32Array(vertices.length/S*3);
  const normalM=new THREE.Matrix3(),localBodyPoint=new THREE.Vector3(),localBodyNormal=new THREE.Vector3(),target=new THREE.Vector3(),delta=new THREE.Vector3();
  function updateCervicalBridge(){
    // The actual 3D original neck's neutral profile is untouched. Only its
@@ -140,45 +150,65 @@ export function attachIntegratedHead(figure:FigureRig,_materials:FigureMaterials
    }
    for(let pass=0;pass<5;pass++){
      for(const ids of neckChains){
-       const copy=ids.map(i=>[vertices[i*S],vertices[i*S+1],vertices[i*S+2]]);
+       const copy=neckScratch;for(let j=0;j<ids.length;j++){const k=ids[j]*S;copy[j*3]=vertices[k];copy[j*3+1]=vertices[k+1];copy[j*3+2]=vertices[k+2];}
        for(let i=1;i<ids.length-1;i++){
-         const k=ids[i]*S,a=copy[i-1],b=copy[i],c=copy[i+1],d=c[1]-a[1];
+         const k=ids[i]*S,a=(i-1)*3,b=i*3,c=(i+1)*3,d=copy[c+1]-copy[a+1];
          if(d<.0001)continue;
-         const t=clamp((b[1]-a[1])/d),w=.70;
-         vertices[k]=mix(b[0],mix(a[0],c[0],t),w);vertices[k+2]=mix(b[2],mix(a[2],c[2],t),w);
+         const t=clamp((copy[b+1]-copy[a+1])/d),w=.70;
+         vertices[k]=mix(copy[b],mix(copy[a],copy[c],t),w);vertices[k+2]=mix(copy[b+2],mix(copy[a+2],copy[c+2],t),w);
        }
      }
    }
    // At the shared rim both sides now use the same area-weighted surface
    // normal, reconstructed from the genuine joined triangles.
-   const normals=new Map<number,THREE.Vector3>();
-   for(const i of smoothNeckIds)normals.set(i,new THREE.Vector3());
+   const normals=neckNormalBuffer;
+   for(const i of smoothNeckIds){const k=i*3;normals[k]=normals[k+1]=normals[k+2]=0;}
    for(let j=0;j<normalFaces.length;j+=3){
       const a=normalFaces[j],b=normalFaces[j+1],c=normalFaces[j+2],A=a*S,B=b*S,C=c*S;
       const ux=vertices[B]-vertices[A],uy=vertices[B+1]-vertices[A+1],uz=vertices[B+2]-vertices[A+2];
       const vx=vertices[C]-vertices[A],vy=vertices[C+1]-vertices[A+1],vz=vertices[C+2]-vertices[A+2];
       const nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
-      for(const i of [a,b,c]){const n=normals.get(i);if(n){n.x+=nx;n.y+=ny;n.z+=nz;}}
+      for(const i of [a,b,c]){if(smoothNeckIds.has(i)){const k=i*3;normals[k]+=nx;normals[k+1]+=ny;normals[k+2]+=nz;}}
    }
-   for(const [i,n] of normals){const k=i*S;n.normalize();if(n.x*vertices[k+3]+n.y*vertices[k+4]+n.z*vertices[k+5]<0)n.negate();vertices[k+3]=n.x;vertices[k+4]=n.y;vertices[k+5]=n.z;}
+   for(const i of smoothNeckIds){const k=i*S,n=i*3;const x=normals[n],y=normals[n+1],z=normals[n+2],l=Math.hypot(x,y,z)||1,sgn=x*vertices[k+3]+y*vertices[k+4]+z*vertices[k+5]<0?-1:1;vertices[k+3]=x/l*sgn;vertices[k+4]=y/l*sgn;vertices[k+5]=z/l*sgn;}
 
  }
  updateCervicalBridge();
  const capture=document.createElement('canvas');capture.width=1536;capture.height=768;const paint=capture.getContext('2d')!;
- let gaze:{x:number;y:number}|undefined;
+ let gaze:{x:number;y:number}|undefined,lastGaze:{x:number;y:number}|undefined;
+ const pointer:PointerState={x:-1000,y:-1000,vx:0,vy:0,active:false,down:false,pulses:[]};
+ let faceCaptured=false,skinCaptured=false,pressStart=new THREE.Vector2(),lastPick=-Infinity,lastPointerNdc=new THREE.Vector2(),lastPressTime=0;
+ const pickRaycaster=new THREE.Raycaster(),pickRay=new THREE.Ray(),pickA=new THREE.Vector3(),pickB=new THREE.Vector3(),pickC=new THREE.Vector3(),pickHit=new THREE.Vector3(),pickBary=new THREE.Vector3(),pickInverse=new THREE.Matrix4(),pickWorld=new THREE.Matrix4();
  const gazeOrigin=new THREE.Vector3(),gazeScale=new THREE.Vector3();
+ let lastSkinAt=-Infinity,lastFaceWall=-Infinity,lastPoseRevision=-1;
+ let disposed=false;
  let gpu:ReturnType<typeof createGpuHead>|undefined,lastRevision=-1,seenRevision=-1,w=0,h=0,next=0,last=0,lighting='studio',visible=true,close=false,failed=false;
  const local=new THREE.Matrix4().compose(new THREE.Vector3(0,CENTER-NECK_Y,HEAD_Z-NECK_Z),new THREE.Quaternion(),new THREE.Vector3(UNIT,-UNIT,UNIT));
  const mv=new THREE.Matrix4(),projection=new THREE.Matrix4(),view=new Float32Array(9),matrix=new Float32Array(16),center=new THREE.Vector3(),cameraPos=new THREE.Vector3();
  function update(t:number,dt:number,show:boolean,near=false,light='studio'){
    visible=show;group.visible=show;close=near;lighting=light;if(!show)return;
    const entering=rig.mode!=='body';if(entering){rig.enterBody();last=t;}
-   const period=software?(near?.18:.32):(near?.05:.10);
-   if(entering||t>=next){next=t+period;rig.sampleBody(Math.max(.016,Math.min(period,t-last)),gaze);last=t;}
+   const period=near?.20:.55;
+   const now=performance.now();
+   const changed=!!gaze&&(!lastGaze||Math.hypot(gaze.x-lastGaze.x,gaze.y-lastGaze.y)>.16);
+   if(entering||now-lastFaceWall>=((faceCaptured||pointer.pulses.length||head.probeActive)?75:changed?120:period*1000)){
+     const elapsed=Number.isFinite(lastFaceWall)?(now-lastFaceWall)/1000:.016;
+     lastFaceWall=now;lastGaze=gaze?{...gaze}:undefined;
+     rig.sampleBody(Math.max(.016,Math.min(.6,elapsed)),gaze,pointer);pointer.pulses=[];pointer.cancelInteraction=false;last=t;
+   }
    if(seenRevision!==rig.revision){
      seenRevision=rig.revision;vertices.set(head.vertices);vertices.set(bust.vertices,head.vertices.length);sewn.update(vertices);
      updateCervicalBridge();mesh.probeActive=head.probeActive;mesh.jawOpen=head.jawOpen;
    }
+ }
+ async function prepare(renderer:THREE.WebGLRenderer){
+   if(gpu||disposed)return;
+   const gl=renderer.getContext() as WebGL2RenderingContext;
+   const program=await prepareExternalHeadProgram(gl);
+   if(disposed){if(program)gl.deleteProgram(program);return;}
+   if(!program)return;renderer.resetState();
+   gpu=createGpuHead(capture,rig,{gl,canvas:renderer.domElement,program})??undefined;
+   renderer.resetState();
  }
  function draw(renderer:THREE.WebGLRenderer,camera:THREE.Camera,time:number){
    if(!visible||failed)return;
@@ -190,7 +220,13 @@ export function attachIntegratedHead(figure:FigureRig,_materials:FigureMaterials
      if(!gpu){gpu=createGpuHead(capture,rig,{gl,canvas:renderer.domElement});if(!gpu){failed=true;renderer.domElement.dataset.headRenderer='unavailable';return;}lastRevision=-1;}
      if(w!==renderer.domElement.width||h!==renderer.domElement.height){w=renderer.domElement.width;h=renderer.domElement.height;gpu.resize(w,h,1);}
      const pose=rig.renderer.facialPose?.();if(pose&&lastRevision===-1){paintIrises(paint,pose.eyes);gpu.faceUpdated();}
-     const topologyChanged=rebuildIndices();updateBodySkin();gpu.setMesh(mesh,lastRevision===-1||topologyChanged,topologyChanged||lastRevision!==seenRevision?0:(headCount+rootRow*bust.columns)*S);lastRevision=seenRevision;
+     const topologyChanged=rebuildIndices();
+     const revisionChanged=lastRevision!==seenRevision;
+     // The camera does not change the skinned vertex positions. Update the
+     // joined skin at a bounded cadence, not on every orbit frame.
+     if(topologyChanged||revisionChanged||(figure.root.userData.poseRevision!==lastPoseRevision&&performance.now()-lastSkinAt>(close?45:75))){
+       updateBodySkin();gpu.setMesh(mesh,lastRevision===-1||topologyChanged,topologyChanged||revisionChanged?0:(headCount+rootRow*bust.columns)*S);lastRevision=seenRevision;lastSkinAt=performance.now();lastPoseRevision=figure.root.userData.poseRevision;
+     }
      group.updateWorldMatrix(true,false);camera.updateMatrixWorld(true);
      mv.multiplyMatrices(camera.matrixWorldInverse,group.matrixWorld).multiply(local);
      projection.multiplyMatrices(camera.projectionMatrix,mv);matrix.set(projection.elements);
@@ -209,6 +245,28 @@ export function attachIntegratedHead(figure:FigureRig,_materials:FigureMaterials
    finally{renderer.resetState();}
  }
  group.userData.portraitRig=rig;group.userData.source='original portrait GPU pipeline, shared depth';
+ function pickFace(x:number,y:number,camera:THREE.Camera){
+   group.updateWorldMatrix(true,false);camera.updateMatrixWorld(true);
+   pickWorld.multiplyMatrices(group.matrixWorld,nativeLocal);pickInverse.copy(pickWorld).invert();
+   pickRaycaster.setFromCamera(new THREE.Vector2(x,y),camera);
+   pickRay.copy(pickRaycaster.ray).applyMatrix4(pickInverse);
+   // Fast reject outside the skull; precise picking is only used at the face.
+   if(!pickRay.intersectsSphere(new THREE.Sphere(new THREE.Vector3(0,-.5,0),7)))return null;
+   let closest=Infinity,hit:{x:number;y:number}|null=null;
+   for(let k=0;k<head.pickEnd;k+=3){
+     const a=head.indices[k]*S,b=head.indices[k+1]*S,c=head.indices[k+2]*S;
+     if(head.vertices[a+7]===-4)continue;
+     pickA.fromArray(head.vertices,a);pickB.fromArray(head.vertices,b);pickC.fromArray(head.vertices,c);
+     if(!pickRay.intersectTriangle(pickA,pickB,pickC,false,pickHit))continue;
+     const distance=pickRay.origin.distanceToSquared(pickHit);if(distance>=closest)continue;
+     closest=distance;THREE.Triangle.getBarycoord(pickHit,pickA,pickB,pickC,pickBary);
+     const sample=(i:number)=>pickBary.x*head.vertices[a+i]+pickBary.y*head.vertices[b+i]+pickBary.z*head.vertices[c+i];
+     const [u,v]=a>=head.skinCount*S?faceCoordinates(sample(0),sample(1)):[sample(10),sample(11)];
+     const ear=[a,b,c].filter(i=>i/S>=head.earVertexStart&&i/S<head.skinCount).length>=2;
+     hit=!ear&&faceCoverage(u,v,sample(6))>.19?{x:cardX+u*cardScale,y:cardY+v*cardScale}:null;
+   }
+   return hit;
+ }
  function setPointer(x:number,y:number,camera:THREE.Camera){
    group.updateWorldMatrix(true,false);camera.updateMatrixWorld(true);
    gazeOrigin.set(0,.14,.045).applyMatrix4(group.matrixWorld).project(camera);
@@ -217,6 +275,32 @@ export function attachIntegratedHead(figure:FigureRig,_materials:FigureMaterials
    const yaw=new THREE.Vector3(0,0,1).transformDirection(group.matrixWorld).transformDirection(camera.matrixWorldInverse);
    const direction=yaw.z>=0?1:-1;
    gaze={x:Math.max(-1,Math.min(1,(x-gazeOrigin.x)/scale*direction)),y:Math.max(-1,Math.min(1,(gazeOrigin.y-y)/scale))};
+   const now=performance.now();
+   if(now-lastPick>65&&(close||faceCaptured||head.probeActive)){
+     lastPick=now;const face=pickFace(x,y,camera);
+     if(face){pointer.vx=(face.x-pointer.x)*15;pointer.vy=(face.y-pointer.y)*15;pointer.x=face.x;pointer.y=face.y;pointer.active=true;}
+     else if(head.probeActive||faceCaptured){pointer.x+=(x-lastPointerNdc.x)*cardScale/scale;pointer.y-=(y-lastPointerNdc.y)*cardScale/scale;pointer.active=true;}
+     else pointer.active=false;
+   }
+   lastPointerNdc.set(x,y);
  }
- return {group,update,draw,setPointer,clearPointer(){gaze=undefined;},dispose(){gpu?.dispose();group.removeFromParent();}};
+ function beginFace(x:number,y:number,camera:THREE.Camera,pressure=.5){
+   if(!visible)return false;
+   const hit=pickFace(x,y,camera);if(!hit)return false;
+   pointer.x=hit.x;pointer.y=hit.y;pointer.active=true;pointer.down=true;pointer.skinPressure=pressure;pointer.vx=pointer.vy=0;
+   faceCaptured=true;pressStart.set(x,y);skinCaptured=rig.renderer.beginSkinContact?.(hit.x,hit.y)??false;
+   lastPointerNdc.set(x,y);lastFaceWall=-Infinity;
+   return true;
+ }
+ function endFace(x:number,y:number,cancel=false){
+   if(!faceCaptured)return false;
+   if(skinCaptured)rig.renderer.endSkinContact?.();
+   else if(!cancel&&pressStart.distanceTo(new THREE.Vector2(x,y))<.018){
+      lastPressTime=Math.max(lastPressTime+.001,rig.time+.001);
+      pointer.pulses.push({x:pointer.x,y:pointer.y,time:lastPressTime,strength:1});
+   }
+   faceCaptured=skinCaptured=false;pointer.down=false;pointer.cancelInteraction=cancel;lastFaceWall=-Infinity;return true;
+ }
+
+ return {group,prepare,update,draw,setPointer,beginFace,endFace,clearPointer(){gaze=undefined;pointer.active=false;pointer.down=false;pointer.cancelInteraction=true;faceCaptured=skinCaptured=false;rig.renderer.endSkinContact?.();},dispose(){disposed=true;gpu?.dispose();group.removeFromParent();}};
 }

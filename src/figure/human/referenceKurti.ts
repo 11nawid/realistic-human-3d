@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import source from './bodyAsset.json';
+import { GarmentEnvelope } from './garmentContact';
 import type { BuildContext } from '../core/types';
 const P=source.positions,N=source.normals,TAU=Math.PI*2;
 const smooth=(a:number,b:number,x:number)=>{const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);};
@@ -16,6 +17,17 @@ export function buildReferenceKurtiUpper(ctx:BuildContext,mat:THREE.MeshPhysical
  const tris=Object.values(source.parts).flat(),pos:number[]=[],nor:number[]=[],uv:number[]=[],col:number[]=[],si:number[]=[],sw:number[]=[],indices:number[]=[];
  const map=new Map<string,number>(),waist=new Set<number>();
  const cachedVertices=new Map<number,GarmentVertex>();
+ // Cotton is held up by the shoulders and bridges concave body regions.
+ // Fit the fabric against measured horizontal contours of the existing torso
+ // instead of reproducing each anatomical depression as painted-on fabric.
+ const torsoContact=new GarmentEnvelope(),sample=new THREE.Vector3();
+ torsoContact.clear(0,-.005);
+ for(const id of new Set(source.parts.torso)){
+    sample.fromArray(P,id*3);
+    if(sample.y>=.94&&sample.y<=1.25)torsoContact.add(sample);
+ }
+ const bridgePoint=new THREE.Vector3(),chestPoint=new THREE.Vector3();
+
  function vertex(i:number):GarmentVertex{const old=cachedVertices.get(i);if(old)return old;
    const k=i*3,p=new THREE.Vector3(P[k],P[k+1],P[k+2]),n=new THREE.Vector3(N[k],N[k+1],N[k+2]),weights=new Map<number,number>();
    for(let j=0;j<4;j++){const id=ctx.boneIdx[source.boneNames[source.skinIndex[i*4+j]]]??ctx.boneIdx.chest;weights.set(id,(weights.get(id)??0)+source.skinWeight[i*4+j]);}
@@ -32,9 +44,19 @@ export function buildReferenceKurtiUpper(ctx:BuildContext,mat:THREE.MeshPhysical
   const p=v.p.clone(),n=v.n;
   // Cotton has tailored ease, not an embossed copy of muscles. Increase
   // clearance through the upper arms; retain firm round neckline/cuff seams.
-  const torsoWeight=(v.weights.get(ctx.boneIdx.hips)??0)+(v.weights.get(ctx.boneIdx.spine)??0)+(v.weights.get(ctx.boneIdx.chest)??0);const armWeight=1-torsoWeight-(v.weights.get(ctx.boneIdx.neck)??0);const sleeve=smooth(.125,.185,Math.abs(p.x)),ease=.010+.007*sleeve;
-  const drape=.0013*Math.sin(p.y*69+p.x*28)*Math.sin(p.z*42);
-  p.addScaledVector(n,ease+drape);if(Math.abs(p.x)<.145&&p.y>1.09&&p.y<1.31&&p.z>.018){const fall=Math.exp(-(((p.y-1.195)/.10)**2));const centerFill=Math.exp(-((p.x/.062)**2));p.z+=fall*(.008+.013*centerFill);}
+  const torsoWeight=(v.weights.get(ctx.boneIdx.hips)??0)+(v.weights.get(ctx.boneIdx.spine)??0)+(v.weights.get(ctx.boneIdx.chest)??0);const armWeight=1-torsoWeight-(v.weights.get(ctx.boneIdx.neck)??0);const sleeve=smooth(.125,.185,Math.abs(p.x)),ease=.012+.002*sleeve;
+  p.addScaledVector(n,ease);
+  const torsoBlend=smooth(.48,.80,torsoWeight);
+  if(p.y<1.255&&p.y>.965&&torsoBlend>0){
+    bridgePoint.copy(p);if(torsoContact.project(bridgePoint,.016))p.lerp(bridgePoint,torsoBlend);
+    // A hanging tunic relaxes from the ribcage toward the waist, rather
+    // than tightly sculpting the abdomen. The chest cross-section is
+    // derived from the actual model, not an invented ellipse.
+    chestPoint.copy(p);chestPoint.y=1.19;
+    if(torsoContact.project(chestPoint,.012)){
+      chestPoint.y=p.y;p.lerp(chestPoint,torsoBlend*.68*(1-smooth(1.13,1.22,p.y)));
+    }
+  }
   if(Math.abs(v.p.y-WAIST)<.002)p.y=WAIST;
   if(Math.abs(v.p.y-WAIST)<.002&&torsoWeight>.60)waist.add(id);
   pos.push(p.x,p.y,p.z);nor.push(n.x,n.y,n.z);const uBody=Math.atan2(p.x,p.z+.015)/TAU+.5,uSleeve=Math.atan2(p.x-Math.sign(p.x)*.168,p.z+.01)/TAU+.5;const blend=smooth(.35,.78,armWeight)*smooth(.12,.19,Math.abs(p.x));uv.push(uBody+(uSleeve-uBody)*blend,(p.y-.69)/.70);col.push(.99,.99,.99);

@@ -16,11 +16,13 @@ export class GarmentEnvelope {
     }
   }
   project(p:THREE.Vector3,clearance=.012){
-    const b=Math.round((p.y-MIN)/STEP);if(b<0||b>=BINS||!Number.isFinite(this.supports[b*N]))return false;
+    const v=(p.y-MIN)/STEP,b=Math.floor(v),f=v-b;if(b<0||b>=BINS)return false;
+    const next=Math.min(BINS-1,b+1);
+    if(!Number.isFinite(this.supports[b*N])&&!Number.isFinite(this.supports[next*N]))return false;
     const x=p.x-this.origin.x,z=p.z-this.origin.z,r=Math.hypot(x,z);
     if(r<1e-6)return false;
     const dx=x/r,dz=z/r;let required=Infinity;
-    for(let i=0;i<N;i++){const dot=dx*axes[i][0]+dz*axes[i][1];if(dot>.08)required=Math.min(required,(this.supports[b*N+i]+clearance)/dot);}
+    for(let i=0;i<N;i++){const dot=dx*axes[i][0]+dz*axes[i][1];if(dot>.08){const a=this.supports[b*N+i],c=this.supports[next*N+i],h=Number.isFinite(a)&&Number.isFinite(c)?a+(c-a)*f:Math.max(a,c);if(Number.isFinite(h))required=Math.min(required,(h+clearance)/dot);}}
     if(!Number.isFinite(required)||required<=r)return false;
     p.x=this.origin.x+dx*required;p.z=this.origin.z+dz*required;return true;
   }

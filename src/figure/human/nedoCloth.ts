@@ -18,14 +18,14 @@ export function createDrapeTopology(waist?:(angle:number)=>THREE.Vector3){
   const wave=.008*t*Math.cos(a*9)+.003*t*Math.sin(a*13+.5);
   positions.set([( .133+.086*Math.sin(t*Math.PI*.5)+wave)*Math.sin(a),.982-.52*t,(.108+.079*Math.sin(t*Math.PI*.5)+wave)*Math.cos(a)],i*3);
   if(waist){
-    const w=waist(a),flare=Math.sin(t*Math.PI*.5),zCenter=-.005;
-    // The kurti's lower panel follows the waist until it drops over the
-    // hips, then flares modestly toward the reference mid-thigh hem.
-    const rx=Math.max(Math.abs(w.x),(.185+.023*flare)*Math.abs(Math.sin(a)));
-    const rz=Math.max(Math.abs(w.z-zCenter),(.13+.04*flare)*Math.abs(Math.cos(a)));
-    const ease=smoothstep(t);
-    positions.set([w.x*(1-ease)+Math.sign(Math.sin(a))*rx*ease+wave*Math.sin(a)*t,
-      w.y-.28*t,w.z*(1-ease)+(zCenter+Math.sign(Math.cos(a))*rz)*ease+wave*Math.cos(a)*t],i*3);
+    const w=waist(a),flare=Math.sin(t*Math.PI*.5);
+    // Drop the fabric from its measured waist contour. Modest garment
+    // ease grows toward the hem, while the posed denim envelope supplies
+    // any additional clearance actually needed at the hips. An oversized
+    // hand-authored back ellipse used to create the floating rear bulge.
+    const fold=.24*wave;
+    positions.set([w.x+(.030*flare+fold)*Math.sin(a),
+      w.y-.28*t,w.z+(.018*flare+fold)*Math.cos(a)],i*3);
   }
   uvs.set([waist?(u+.5)%1:u,waist?(positions[i*3+1]-.69)/.70:t],i*2);
   if(r<ROWS-1){const j=r*COLS+(c+1)%COLS;tri.push(i,i+COLS,j,j,i+COLS,j+COLS);}
@@ -112,8 +112,8 @@ export function createLiveDrape(ctx:BuildContext,material:THREE.MeshPhysicalMate
   ...(waist?[-1,1].map(s=>({bone:'hips',local:new THREE.Vector3(s*.065,-.03,0),radius:.107,center:new THREE.Vector3()})):[{bone:'hips',local:new THREE.Vector3(0,.035,0),radius:.147,center:new THREE.Vector3()}]),
   ...['left','right'].flatMap(side=>[0,.105,.215,.32].map((off,i)=>({bone:side+'Hip',local:new THREE.Vector3(0,-off,0),radius:[.090,.080,.069,.057][i],center:new THREE.Vector3()})))
  ];
- const inv=new THREE.Matrix4(),rootMatrix=new THREE.Matrix4();let gravity=1,disposed=false,started=false,loading=false,readBusy=false,world:World|undefined,cloth:ClothBody|undefined,colliders:Collider[]=[];
- let cpuWorker:Worker|undefined,cpuBusy=false,cpuReady=false,lastCpu=0;let cpuTarget:Float32Array|undefined;let simEnabled=true;let backend:'xpbd'|'nedo-webgpu'|'nedo-cpu-worker'='xpbd',lastGood=rest.slice(),impulse=new THREE.Vector3();
+ const inv=new THREE.Matrix4(),rootMatrix=new THREE.Matrix4();let gravity=1,disposed=false,started=false,scheduled=false,loading=false,readBusy=false,world:World|undefined,cloth:ClothBody|undefined,colliders:Collider[]=[];
+ let cpuWorker:Worker|undefined,cpuBusy=false,cpuReady=false,lastCpu=0;let cpuTarget:Float32Array|undefined;let simEnabled=true;let backend:'xpbd'|'nedo-webgpu'|'nedo-cpu-worker'|'nedo-webgpu-worker'='xpbd',lastGood=rest.slice(),impulse=new THREE.Vector3();
  function posePins(){
     ctx.root.updateMatrixWorld(true);inv.copy(ctx.root.matrixWorld).invert();
     rootMatrix.multiplyMatrices(inv,ctx.bones.hips.matrixWorld);
@@ -151,11 +151,11 @@ export function createLiveDrape(ctx:BuildContext,material:THREE.MeshPhysicalMate
        if(disposed)return;
        const m=e.data;cpuBusy=false;
        if(m.kind==='error'){console.warn('NeDO CPU worker unavailable',m.message);cpuWorker?.terminate();cpuWorker=undefined;cpuReady=false;backend='xpbd';document.body.dataset.clothPhysics='xpbd';return;}
-       if(m.kind==='ready'||m.kind==='positions'){cpuReady=true;backend='nedo-cpu-worker';mesh.userData.physicsBackend=backend;document.body.dataset.clothPhysics=backend;applyCpu(m.positions);}
+       if(m.kind==='ready'||m.kind==='positions'){cpuReady=true;backend=m.backend==='nedo-webgpu-worker'?'nedo-webgpu-worker':'nedo-cpu-worker';mesh.userData.physicsBackend=backend;document.body.dataset.clothPhysics=backend;applyCpu(m.positions);}
      };
      cpuWorker.onerror=e=>{console.warn('NeDO CPU worker stopped',e.message);cpuWorker?.terminate();cpuWorker=undefined;cpuReady=false;backend='xpbd';};
      cpuBusy=true;
-     cpuWorker.postMessage({kind:'init',weights:new URL(modelWeightsUrl,location.origin).href,positions:cpuRest.slice(),triangles:new Uint32Array(cpuTriangles),cols:CCPU,spheres:spheres.map(s=>({center:s.center.toArray(),radius:s.radius}))});
+     cpuWorker.postMessage({kind:'init',weights:new URL(modelWeightsUrl,location.origin).href,preferGpu:new URLSearchParams(location.search).get('bodyInspect')!=='physics'&&new URLSearchParams(location.search).get('clothBackend')!=='cpu',positions:cpuRest.slice(),triangles:new Uint32Array(cpuTriangles),cols:CCPU,spheres:spheres.map(s=>({center:s.center.toArray(),radius:s.radius}))});
    }catch(e){console.warn('NeDO CPU worker setup failed',e);cpuReady=false;backend='xpbd';}
  }
  async function init(){
@@ -163,7 +163,7 @@ export function createLiveDrape(ctx:BuildContext,material:THREE.MeshPhysicalMate
     // NeDO GPU optimizer, not a look-alike simulation. Keep the browser usable
     // if WebGPU is disabled or the adapter cannot compile the compute kernels.
     try{
-      const diagnostic=new URLSearchParams(location.search).get('bodyInspect');if(diagnostic&&diagnostic!=='physics')return;if(diagnostic==='physics'||!('gpu' in navigator)){startCpu();return;}
+      const diagnostic=new URLSearchParams(location.search).get('bodyInspect');if(diagnostic&&diagnostic!=='physics')return;if(diagnostic==='physics'||!('gpu' in navigator)||new URLSearchParams(location.search).get('clothBackend')!=='webgpu'){startCpu();return;}
       const nedo=await import('nedo-web-sim');
       let abandoned=false,timer:number|undefined;
       const pending=nedo.createWorld({weights:modelWeightsUrl,precision:'auto',fixedDt:1/120,maxSubsteps:4,solverIterations:4,kinematicInterpolation:true,
@@ -196,7 +196,7 @@ export function createLiveDrape(ctx:BuildContext,material:THREE.MeshPhysicalMate
  function update(dt:number,visible:boolean){
     mesh.visible=visible;mesh.userData.physicsBackend=backend;if(visible)document.body.dataset.clothPhysics=cpuWorker&&!cpuReady?'nedo-cpu-loading':backend;
     if(!visible){if(cloth&&simEnabled){cloth.setEnabled(false);simEnabled=false;}return;}
-    if(!started)void init();posePins();const h=Math.min(.05,Math.max(.005,dt));
+    if(!started&&!scheduled){scheduled=true;window.setTimeout(()=>{scheduled=false;if(!disposed&&mesh.visible)void init();},1000);}posePins();const h=Math.min(.05,Math.max(.005,dt));
     if(world&&cloth&&!loading){
        try{
          if(!simEnabled){cloth.setEnabled(true);simEnabled=true;}cloth.setPinTargets(pinIds,target);
@@ -219,10 +219,10 @@ export function createLiveDrape(ctx:BuildContext,material:THREE.MeshPhysicalMate
  }
  function pull(point:THREE.Vector3,delta:THREE.Vector3,radius:number){for(let i=COLS;i<count;i++){vec.fromArray(positions,i*3);const distance=vec.distanceTo(point);if(distance<radius){const w=(1-distance/radius)*110;for(let k=0;k<3;k++)forces[i*3+k]+=delta.getComponent(k)*w;}}}
  function setGravity(g:number){gravity=Math.max(.1,Math.min(2.5,g));world?.setGravity([0,-9.81*gravity,0]);}
- let lastSample=-Infinity;
- function resolveLayers(){
+ let lastSample=-Infinity,lastResolve=-Infinity;
+ function resolveLayers(moving=false){
    if(!mesh.visible||!inner.length)return;
-   const now=performance.now();if(now-lastSample>40){sampleInner();lastSample=now;}
+   const now=performance.now();if(now-lastResolve<(moving?34:80))return;lastResolve=now;if(now-lastSample>(moving?40:140)){sampleInner();lastSample=now;}
    posePins();positions.set(target,0);if(cpuTarget)constrainArray(cpuTarget,COLS*3);
    if(upper&&upperBase){
      const a=upper.geometry.getAttribute('position'),m=new THREE.Matrix4().multiplyMatrices(rootInverse,upper.matrixWorld);

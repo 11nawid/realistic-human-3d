@@ -240,7 +240,9 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.0;
-    renderer.setPixelRatio(isSoftwareGl ? Math.min(0.85, window.devicePixelRatio) : Math.min(window.devicePixelRatio, 2));
+    let targetPixels=isSoftwareGl?480000:1000000;
+    const pixelRatio=()=>Math.max(.5,Math.min(window.devicePixelRatio,1.5,Math.sqrt(targetPixels/Math.max(1,container.clientWidth*container.clientHeight))));
+    renderer.setPixelRatio(still?Math.min(window.devicePixelRatio,1.5):pixelRatio());
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=true;
@@ -252,6 +254,7 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
     canvas.style.height = '100%';
     canvas.style.touchAction = 'none';
     canvas.setAttribute('data-testid', 'figure-canvas');
+    canvas.dataset.softwareGl=String(isSoftwareGl);
     container.appendChild(canvas);
 
     const handleContextLost = (e: Event) => {
@@ -279,14 +282,20 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
     camera.position.set(...DEFAULT_CAMERA_POS);
 
     if(diagnostic==="side")camera.position.set(3.42,.87,0);
+    if(diagnostic==="left")camera.position.set(-3.42,.87,0);
+    if(diagnostic==="threequarter")camera.position.set(2.42,.87,2.42);
     if(diagnostic==="rear")camera.position.set(0,.87,-3.42);
     if(diagnostic==="neck")camera.position.set(0,1.51,.75);
     if(diagnostic==="neck-side")camera.position.set(.74,1.51,.08);
     if(diagnostic==="hips")camera.position.set(0,.85,.92);
+    if(diagnostic==="feet")camera.position.set(.30,.23,.56);
+    if(diagnostic==="hands")camera.position.set(0,.72,.78);
     const controls = new OrbitControls(camera, canvas);
     controls.target.set(...DEFAULT_CAMERA_TARGET);
     if(diagnostic==="neck"||diagnostic==="neck-side")controls.target.set(0,1.50,0);
     if(diagnostic==="hips")controls.target.set(0,.85,0);
+    if(diagnostic==="feet")controls.target.set(0,.07,.07);
+    if(diagnostic==="hands")controls.target.set(0,.72,0);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.07;
     controls.enableZoom = true;
@@ -395,7 +404,7 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
     };
 
     // Build textures, materials & modular articulated figure
-    const textures = createProceduralTextureSet(renderer.capabilities.getMaxAnisotropy(), isSoftwareGl);
+    const textures = createProceduralTextureSet(renderer.capabilities.getMaxAnisotropy(), isSoftwareGl, true);
     const materials = createFigureMaterials(textures);
     const figure: FigureRig = buildFigure(materials, textures.shadowDisc);
     scene.add(figure.root);
@@ -456,9 +465,8 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
     figure.setBodyPartView(stateRef.current.bodyPart, stateRef.current.showClothes);
     figure.applyPose(currentPose, true);
 
-    if (!isSoftwareGl) {
-      renderer.compile(scene, camera);
-    }
+    // Shader compilation is scheduled asynchronously below so switching
+    // editors doesn't immediately block React on synchronous GPU linking.
 
     // Keyboard & pointer interaction state:
     // - Scroll wheel: zoom in/out
@@ -625,6 +633,12 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
 
     const onPointerDown = (e: PointerEvent) => {
       if(!activeRef.current)return;
+      if(!cHeld&&!spaceHeld&&e.button===0&&stateRef.current.bodyPart==='full'){
+        updatePointerNdc(e);
+        if(portraitHead.beginFace(_pointerNdc.x,_pointerNdc.y,camera,e.pressure||.5)){
+          e.preventDefault();e.stopImmediatePropagation();controls.enabled=false;canvas.setPointerCapture?.(e.pointerId);return;
+        }
+      }
       if (!cHeld || spaceHeld || e.button !== 0) return;
 
       // Always consume left-drag while C is held so the camera never rotates
@@ -784,6 +798,9 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
 
     const onPointerUp = (e: PointerEvent) => {
       if(!activeRef.current)return;
+      updatePointerNdc(e);if(portraitHead.endFace(_pointerNdc.x,_pointerNdc.y,e.type==='pointercancel')){
+        canvas.releasePointerCapture?.(e.pointerId);syncControlsMode();return;
+      }
       if (!activeGrab || e.pointerId !== activeGrab.pointerId) return;
       canvas.releasePointerCapture?.(e.pointerId);
       releaseGrab();
@@ -803,14 +820,15 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
     let lastNow = performance.now();
     let frameId = 0;
     let disposed = false;
-    let lastRender=-Infinity,lastPhysics=-Infinity,lastShadow=-Infinity;
+    let lastRender=-Infinity,lastPhysics=-Infinity,lastShadow=-Infinity,lastPose=-Infinity;
+    let frameCount=0,statsStart=performance.now(),timing=[0,0,0,0],slowWindows=0,fastWindows=0;
 
     const afterDraw = (cb: () => void) => {
       const gl = renderer.getContext() as WebGL2RenderingContext;
       const sync = gl.fenceSync?.(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
       if (!sync) {
-        frameId = window.setTimeout(cb, stateRef.current.preset==="stand"&&!activeGrab?160:80);
+        frameId = window.setTimeout(cb, 0);
         return;
       }
       const poll = () => {
@@ -818,12 +836,12 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
           gl.deleteSync(sync);
           return;
         }
-        const status = gl.getSyncParameter(sync, gl.SYNC_STATUS);
-        if (status === gl.UNSIGNALED) {
+        const status = gl.clientWaitSync(sync,0,0);
+        if (status === gl.TIMEOUT_EXPIRED) {
           frameId = window.setTimeout(poll, 6);
         } else {
           gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, stateRef.current.preset==="stand"&&!activeGrab?160:80);
+          frameId = window.setTimeout(cb, 0);
         }
       };
       frameId = window.setTimeout(poll, 6);
@@ -867,8 +885,7 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
       document.body.dataset.clothes = st.showClothes ? 'visible' : 'hidden';
       document.body.dataset.outfit = st.outfit;
       document.body.dataset.grabMode = effectiveGrabMode;
-      renderer.render(scene, camera);
-      portraitHead.draw(renderer,camera,animTime);
+      lastRender=-Infinity;
     };
     stateRef.current.syncViewState = syncViewState;
 
@@ -878,7 +895,7 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
 
       const now = performance.now();
       const moving=stateRef.current.preset!=="stand"||!!activeGrab||activeCameraGlide.active;
-      const interval=moving?1000/50:1000/30;
+      const interval=moving?1000/40:1000/24;
       if(!isSoftwareGl&&now-lastRender<interval-1){frameId=requestAnimationFrame(tick);return;}
       lastRender=now;
       const dt = Math.min(0.075, Math.max(0.001, (now - lastNow) / 1000));
@@ -928,6 +945,9 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
       applyLightingPreset(st.lighting, isSoftwareGl);
 
       animTime += dt * st.speed;
+      const tPhys=performance.now();
+      if(now-lastPose>=(moving?45:110)){
+        lastPose=now;
       let basePose: CharacterPose;
       if (st.bodyPart === 'hands' && (st.preset === 'stand' || st.preset === 'hands')) {
         // Side-by-side macro inspection framing: left palmar-3/4, right dorsal-3/4
@@ -939,16 +959,19 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
         }
       }
 
-      const targetPose = resolvePoseCollisions(addPoseOffset(basePose, dragOffsetPose));
+      const requested=addPoseOffset(basePose,dragOffsetPose);const targetPose=resolvePoseCollisions(requested);
       currentPose = dampPose(currentPose, targetPose, activeGrab ? 18.0 : 11.0, dt);
 
-      if(now-lastPhysics>=(activeGrab?33:moving?40:75)){
+
+      if(now-lastPhysics>=(activeGrab?45:moving?55:150)){
         const physicsDt=Math.min(.07,Math.max(.001,(now-lastPhysics)/1000));
         lastPhysics=now;figure.updatePhysics(physicsDt,animTime,currentPose,st.speed);
       }
-      figure.applyPose(currentPose, true);
+      figure.applyPose(currentPose, true,moving);
+      }
+      timing[0]+=performance.now()-tPhys;const tHead=performance.now();
       portraitHead.update(animTime, dt, st.bodyPart === "full", camera.position.distanceTo(controls.target)<2.1,st.lighting);
-      figure.setWalkOffset(0);
+      figure.setWalkOffset(0);timing[1]+=performance.now()-tHead;
 
       if (activeCameraGlide.active) {
         computeCameraTargetForPart(st.bodyPart);
@@ -964,9 +987,20 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
       }
 
       controls.update();
-      if(now-lastShadow>(moving?90:280)){renderer.shadowMap.needsUpdate=true;lastShadow=now;}
-      renderer.render(scene, camera);
-      portraitHead.draw(renderer,camera,animTime);
+      if(now-lastShadow>(moving?130:500)){renderer.shadowMap.needsUpdate=true;lastShadow=now;}
+      const tDraw=performance.now();renderer.render(scene, camera);timing[2]+=performance.now()-tDraw;
+      const tNative=performance.now();portraitHead.draw(renderer,camera,animTime);timing[3]+=performance.now()-tNative;
+      frameCount++;const statsNow=performance.now();if(statsNow-statsStart>=1500){
+        const fps=frameCount*1000/(statsNow-statsStart);canvas.dataset.bodyFps=fps.toFixed(1);
+        canvas.dataset.frameCpu=timing.map(t=>(t/frameCount).toFixed(1)).join(',');
+        statsStart=statsNow;frameCount=0;timing=[0,0,0,0];
+        // Adapt only the raster workload; the actual anatomical mesh, maps,
+        // and fit-scale details remain unchanged. Recover when GPU headroom returns.
+        slowWindows=fps<17?slowWindows+1:0;fastWindows=fps>29?fastWindows+1:0;
+        if(!still&&slowWindows>=2&&targetPixels>340000){targetPixels=Math.max(340000,targetPixels*.76);renderer.setPixelRatio(pixelRatio());renderer.setSize(container.clientWidth,container.clientHeight);slowWindows=0;}
+        else if(!still&&fastWindows>=4&&targetPixels<(isSoftwareGl?650000:1450000)){targetPixels=Math.min(isSoftwareGl?650000:1450000,targetPixels*1.12);renderer.setPixelRatio(pixelRatio());renderer.setSize(container.clientWidth,container.clientHeight);fastWindows=0;}
+      }
+      canvas.dataset.bodyReady='true';
 
       if(still){
         // Inspect the exact finished framebuffer rather than a potentially
@@ -980,14 +1014,21 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
         }
         return;
       }
-      if (isSoftwareGl) {
+      if (!still) {
         afterDraw(tick);
       } else {
         frameId = requestAnimationFrame(tick);
       }
     };
 
-    tick();
+    if(still)tick();
+    else {
+      // Paint the loading state before starting the actual portrait shader.
+      canvas.dataset.bodyReady='false';
+      void renderer.compileAsync(scene,camera).catch(()=>undefined).then(()=>portraitHead.prepare(renderer)).catch(()=>undefined).then(()=>{
+         if(!disposed){lastNow=performance.now();frameId=requestAnimationFrame(tick);}
+      });
+    }
 
     const onResize = () => {
       if (!container || disposed) return;
@@ -995,7 +1036,7 @@ export function FigureViewer({ stateRef, onContextLost, active=true }: FigureVie
       const h = container.clientHeight || window.innerHeight;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
+      if(!still)renderer.setPixelRatio(pixelRatio());renderer.setSize(w, h);
     };
     window.addEventListener('resize', onResize);
 

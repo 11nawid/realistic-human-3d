@@ -115,12 +115,22 @@ export function buildAnatomicBody(ctx:BuildContext,materials:FigureMaterials){
  const {si,sw}=skinAttributes(ctx), skin=makeAnatomicSkin();
  const basePos=new Float32Array(P), baseNorm=new Float32Array(N);
  const all=Object.values(source.parts).flat() as number[];
- const index=all.slice(), pos=Array.from(basePos),norm=Array.from(baseNorm),skinIds=Array.from(si),skinWeights=Array.from(sw);
- // Replace the source's head completely, connect its true neck boundary to the
- // original portrait's matching 104-point cervical ring, then share vertices.
+ // Replace the source head with the original portrait's exact 104-point neck.
  const boundary=source.neckBoundary, ring:number[]=[],bridge:number[][]=[];
  const bust=livePortrait().getBust();bust.pose(0,0,0,0,0,0);
  const headRing=(r:number,c:number)=>{const k=(r*bust.columns+c)*16,v=bust.vertices;return new THREE.Vector3(v[k]*.023,1.600-v[k+1]*.023,v[k+2]*.023-.008);};
+ // Measured source rim is about 131 mm wide while the portrait rim is
+ // about 100 mm. Spreading the correction down the native upper neck
+ // avoids a sudden steep ring immediately below the portrait. Preserve
+ // the collarbones and head dimensions; no overlapping geometry is added.
+ const sourceHalf=Math.max(...boundary.map(i=>Math.abs(basePos[i*3])));
+ const headHalf=Math.max(...Array.from({length:RIM},(_,c)=>Math.abs(headRing(28,c).x)));
+ const match=Math.max(.72,Math.min(1,headHalf/sourceHalf));
+ for(let i=0;i<originalCount;i++){
+   const k=i*3,x=basePos[k],y=basePos[k+1],blend=smooth(1.362,1.425,y)*(1-smooth(.077,.116,Math.abs(x)));
+   basePos[k]=x*(1-(1-match)*.68*blend);
+ }
+ const index=all.slice(), pos=Array.from(basePos),norm=Array.from(baseNorm),skinIds=Array.from(si),skinWeights=Array.from(sw);
  const centerZ=(Math.min(...boundary.map(i=>P[i*3+2]))+Math.max(...boundary.map(i=>P[i*3+2])))*.5;
  const angle=(i:number)=>(Math.atan2(pos[i*3],pos[i*3+2]-centerZ)+TAU)%TAU;
  const b=[...boundary].sort((a,b)=>angle(a)-angle(b));
@@ -129,7 +139,7 @@ export function buildAnatomicBody(ctx:BuildContext,materials:FigureMaterials){
   const id0=b[(at+b.length-1)%b.length],id1=b[at];let a0=angle(id0),a1=angle(id1);
   if(a1<=a0)a1+=TAU;if(a<a0)a+=TAU;
   const f=d((a-a0)/Math.max(1e-6,a1-a0));
-  return new THREE.Vector3(P[id0*3],P[id0*3+1],P[id0*3+2]).lerp(new THREE.Vector3(P[id1*3],P[id1*3+1],P[id1*3+2]),f);
+  return new THREE.Vector3(basePos[id0*3],basePos[id0*3+1],basePos[id0*3+2]).lerp(new THREE.Vector3(basePos[id1*3],basePos[id1*3+1],basePos[id1*3+2]),f);
  }
  // Source boundary is consistently clockwise opposite the new strip.
  // Never flip individual triangles on a curved surface: that creates literal
@@ -232,22 +242,19 @@ export function buildAnatomicBody(ctx:BuildContext,materials:FigureMaterials){
    shirt.mesh.visible=!referenceOutfit&&(part==='full'||part==='torso'||part==='arms');
    trousers.mesh.visible=!referenceOutfit&&(part==='full'||part==='torso'||part==='legs');
  }
- const delta=new Float32Array(originalCount*3);
+ const delta=new Float32Array(originalCount*3),armWeight=new Float32Array(originalCount),legWeight=new Float32Array(originalCount),torsoWeight=new Float32Array(originalCount),armFalloff=new Float32Array(originalCount),legFalloff=new Float32Array(originalCount),breathFalloff=new Float32Array(originalCount);
+ for(let i=0;i<originalCount;i++){const y=P[i*3+1];for(let a=0;a<4;a++){const b=source.boneNames[source.skinIndex[i*4+a]],w=source.skinWeight[i*4+a];if(b.endsWith('Shoulder'))armWeight[i]+=w;if(b.endsWith('Hip'))legWeight[i]+=w;if(b==='chest'||b==='spine')torsoWeight[i]+=w;}
+ armFalloff[i]=Math.exp(-(((y-1.2)/.115)**2));legFalloff[i]=Math.exp(-(((y-.68)/.15)**2));breathFalloff[i]=Math.exp(-(((y-1.17)/.17)**2))*(1-smooth(1.36,1.43,y));}
  function update(pose:CharacterPose,tissue:SoftTissueState){
     // Pose-dependent soft-tissue deformation is small, surface-tangent and localized.
     // Anatomical weight regions preserve the hard bony endpoints and the neck weld.
     const breath=Math.sin(tissue.breathPhase)*.0016;
     for(let i=0;i<originalCount;i++){
       const k=i*3,x=P[k],y=P[k+1];
-      let arm=0,leg=0,torso=0;
-      for(let a=0;a<4;a++){const b=source.boneNames[source.skinIndex[i*4+a]],w=source.skinWeight[i*4+a];
-        if(b.endsWith('Shoulder'))arm+=w;
-        if(b.endsWith('Hip'))leg+=w;
-        if(b==='chest'||b==='spine')torso+=w;}
       const elbow=x>0?pose.leftArm.elbowBend:pose.rightArm.elbowBend;
       const knee=x>0?pose.leftLeg.kneeBend:pose.rightLeg.kneeBend;
-      const flex=.0018*arm*Math.sin(elbow)*Math.exp(-(((y-1.2)/.115)**2))+.0013*leg*Math.sin(knee)*Math.exp(-(((y-.68)/.15)**2));
-      const respiration=torso*breath*Math.exp(-(((y-1.17)/.17)**2))*(1-smooth(1.36,1.43,y));
+      const flex=.0018*armWeight[i]*Math.sin(elbow)*armFalloff[i]+.0013*legWeight[i]*Math.sin(knee)*legFalloff[i];
+      const respiration=torsoWeight[i]*breath*breathFalloff[i];
       for(let a=0;a<3;a++)delta[k+a]=N[k+a]*(flex+respiration);
     }
     for(const [mesh,base] of [[body,basePos],[shirt.mesh,shirt.base],[trousers.mesh,trousers.base],...Object.values(parts).filter(m=>m.visible).map(m=>[m,basePos])] as [THREE.SkinnedMesh,Float32Array][]){

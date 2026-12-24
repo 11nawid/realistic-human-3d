@@ -1239,19 +1239,24 @@ function generateJuttiTextures(size: number, maxAniso: number) {
 
 export function createProceduralTextureSet(
   maxAnisotropy: number,
-  isSoftwareGl: boolean
+  isSoftwareGl: boolean,
+  anatomicOnly = false
 ): ProceduralTextureSet {
-  const res = isSoftwareGl ? 512 : 1024;
-  const skin = generateSkinTextures(res, maxAnisotropy);
-  const handPalm = generatePalmSkinTextures(res, maxAnisotropy);
-  const handFinger = generateFingerSkinTextures(res, maxAnisotropy);
-  const handMicro = generateHandMicroSkinTextures(512, maxAnisotropy);
+  // Legacy procedural mannequin materials are never used by the anatomical
+  // body. Avoid baking millions of noise samples during its first mount.
+  const res = isSoftwareGl || anatomicOnly ? 512 : 1024;
+  const flat=(color:string)=>{const c=document.createElement('canvas');c.width=c.height=2;const g=c.getContext('2d')!;g.fillStyle=color;g.fillRect(0,0,2,2);return new THREE.CanvasTexture(c);};
+  const unused=anatomicOnly?{albedo:flat('#ffffff'),normal:flat('#8080ff'),roughness:flat('#aaaaaa')}:undefined;
+  const skin = unused ?? generateSkinTextures(res, maxAnisotropy);
+  const handPalm = unused ?? generatePalmSkinTextures(res, maxAnisotropy);
+  const handFinger = unused ?? generateFingerSkinTextures(res, maxAnisotropy);
+  const handMicro = unused ?? generateHandMicroSkinTextures(512, maxAnisotropy);
   const tank = generateRibbedTankTextures(res, maxAnisotropy);
   const shorts = generateJerseyShortsTextures(res, maxAnisotropy);
-  const kameez = generateKameezTextures(res, maxAnisotropy);
-  const palazzo = generatePalazzoTextures(res, maxAnisotropy);
+  const kameez = unused ?? generateKameezTextures(res, maxAnisotropy);
+  const palazzo = unused ?? generatePalazzoTextures(res, maxAnisotropy);
   const dupatta = generateDupattaTextures(res, maxAnisotropy);
-  const jutti = generateJuttiTextures(Math.min(512, res), maxAnisotropy);
+  const jutti = unused ?? generateJuttiTextures(Math.min(512, res), maxAnisotropy);
   const nailMaps = generateNailMaps(maxAnisotropy);
   const shadowDisc = generateShadowDisc();
 

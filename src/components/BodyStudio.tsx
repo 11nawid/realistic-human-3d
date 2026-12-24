@@ -13,7 +13,9 @@ import { FigureViewer, type ViewerStateRef } from '../scene/FigureViewer';
 
 export default function BodyStudio({ active }: { active: boolean }) {
   const [activePreset, setActivePreset] = useState<MotionPreset>('stand');
-  const [bodyPart, setBodyPart] = useState<BodyPartView>('full');
+  const inspect=new URLSearchParams(location.search).get('bodyInspect');
+  const partInitial:BodyPartView=inspect==='feet'?'feet':inspect==='hands'?'hands':'full';
+  const [bodyPart, setBodyPart] = useState<BodyPartView>(partInitial);
   const [handGesture, setHandGesture] = useState<HandGesture | null>(null);
   const [lighting, setLighting] = useState<LightingPreset>('studio');
   const [speed, setSpeed] = useState(1.0);
@@ -28,7 +30,7 @@ export default function BodyStudio({ active }: { active: boolean }) {
   const stateRef = useRef<ViewerStateRef>({
     preset: 'stand',
     presetSeq: 0,
-    bodyPart: 'full',
+    bodyPart: partInitial,
     bodyPartSeq: 0,
     handGesture: null,
     lighting: 'studio',

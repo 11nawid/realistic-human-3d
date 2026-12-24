@@ -381,10 +381,12 @@ export function sampleStandPose(timeSec: number): CharacterPose {
   pose.rightArm.shoulderLift = 0.161 + breath * 0.007 - micro * .004;
   pose.neckRoll = micro * .012;
   pose.neckYaw = Math.sin(timeSec * .32) * .013;
-  pose.leftArm.hand.fingers.index = 0.09 + breath * 0.012;
-  pose.rightArm.hand.fingers.index = 0.09 + breath * 0.012;
-  pose.leftArm.hand.fingers.middle = 0.12 + breath * 0.014;
-  pose.rightArm.hand.fingers.middle = 0.12 + breath * 0.014;
+  // Relaxed digital cascade: little finger flexes slightly more than the
+  // index and the fingers rest close together. Gesture controls retain their
+  // original full ranges.
+  for(const arm of [pose.leftArm,pose.rightArm]){
+    arm.hand.fingers={thumb:.10,index:.14+breath*.009,middle:.18+breath*.01,ring:.22,pinky:.26,spread:-.055};
+  }
   return clampPose(pose);
 }
 
