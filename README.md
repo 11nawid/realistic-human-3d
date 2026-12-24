@@ -6,11 +6,12 @@ This is a work in progress. I am building it piece by piece, starting with the a
 
 ## Preview
 
-![Actual live portrait rendered in the browser](docs/previews/portrait.png)
+<p align="center">
+  <img src="docs/previews/portrait.png" alt="Live portrait in the browser" width="48%">
+  <img src="docs/previews/full-body.png" alt="Articulated full body in the browser" width="38%">
+</p>
 
-The preview above is captured from the application itself, not an AI-generated concept image.
-
-![Full body rendered in the browser](docs/previews/full-body.png)
+Both previews are actual application renders, not concept images.
 
 ## What's inside
 
