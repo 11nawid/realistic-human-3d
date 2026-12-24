@@ -1,0 +1,14 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Local review screenshots; source assets under src are still tracked.
+/*.png
+
+# Unused local visual reference files; not part of the app.
+/public/assets/aistudio/
